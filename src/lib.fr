@@ -1,0 +1,385 @@
+//! Open URLs, HTML pages, files, and folders using the system's default
+//! web browser or configured application.
+//!
+//! # Platform Behavior
+//!
+//! - **Windows**: calls Win32 `ShellExecuteW` directly via `shell32.dll`,
+//!   avoiding console flashes and `explorer.exe` path issues.
+//! - **macOS**: delegates to `open` (`open -a` for [`with`], `open -R` for
+//!   [`reveal`]).
+//! - **Linux / BSD / WSL**: uses `wslview` or `cmd.exe /C start` under WSL,
+//!   otherwise tries `xdg-open`, `gio open`, `gnome-open`, and `kde-open`.
+//!
+//! # Example
+//!
+//! ```no_run
+//! open::that("https://fero-lang.github.io/registry/").unwrap();
+//! ```
+
+use std::io;
+
+/// Opens a URL, file path, or directory with the system's default handler
+/// (for example, the user's default web browser for `https://` URLs and
+/// `.html` files).
+pub fn that(target: &str) -> io::Result<()> {
+    if target.len() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "open: empty target",
+        ));
+    }
+    sys_that(target)
+}
+
+/// Opens a URL, file path, or directory using a specific application `app`.
+pub fn with(target: &str, app: &str) -> io::Result<()> {
+    if target.len() == 0 || app.len() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "open: target and app must be non-empty",
+        ));
+    }
+    sys_with(target, app)
+}
+
+/// Reveals a file or directory in the platform's file manager (Explorer on
+/// Windows, Finder on macOS, or the parent directory via the default opener
+/// on Linux/Unix).
+pub fn reveal(path: &str) -> io::Result<()> {
+    if path.len() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "open: empty path",
+        ));
+    }
+    sys_reveal(path)
+}
+
+/// Returns `true` if `s` starts with a recognized URL scheme (`http://`,
+/// `https://`, `file://`, `mailto:`, `ftp://`, `ftps://`).
+pub fn is_url(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("file://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("ftps://")
+}
+
+/// Normalizes a target string for Windows `ShellExecuteW`: URLs are kept
+/// untouched while local paths have forward slashes replaced with backslashes.
+pub fn normalize_windows_target(target: &str) -> String {
+    if is_url(target) {
+        return target.to_string();
+    }
+    target.replace("/", "\\")
+}
+
+/// Encodes a UTF-8 string as a null-terminated UTF-16 buffer (for Win32 wide
+/// APIs).
+pub fn encode_utf16_nul(s: &str) -> Vec<u16> {
+    let mut out: Vec<u16> = Vec::with_capacity(s.len() + 1);
+    for c in s.chars() {
+        let code = c as u32;
+        if code <= 0xFFFF {
+            out.push(code as u16);
+        } else {
+            let u = code - 0x10000;
+            out.push((0xD800 + (u >> 10)) as u16);
+            out.push((0xDC00 + (u & 0x3FF)) as u16);
+        }
+    }
+    out.push(0);
+    out
+}
+
+fn quote_win_arg(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        if c == '"' {
+            out.push_str("\\\"");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
+}
+
+// --- Windows (Win32 ShellExecuteW) -------------------------------------------
+
+#[cfg(target_os = "windows")]
+#[link(name = "shell32")]
+extern "C" {
+    fn ShellExecuteW(
+        hwnd: *const u8,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> usize;
+}
+
+#[cfg(target_os = "windows")]
+const SW_SHOWNORMAL: i32 = 1;
+
+#[cfg(target_os = "windows")]
+fn shell_exec(op: &str, file: &str, params: Option<&str>) -> io::Result<()> {
+    let w_op = encode_utf16_nul(op);
+    let w_file = encode_utf16_nul(file);
+    let w_params = match params {
+        Some(p) => Some(encode_utf16_nul(p)),
+        None => None,
+    };
+    let p_params = match &w_params {
+        Some(v) => v.as_ptr(),
+        None => std::ptr::null(),
+    };
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null(),
+            w_op.as_ptr(),
+            w_file.as_ptr(),
+            p_params,
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if res > 32 {
+        return Ok(());
+    }
+    let msg = match res {
+        0 => "out of memory or resources",
+        2 => "file not found",
+        3 => "path not found",
+        5 => "access denied",
+        8 => "out of memory",
+        26 => "sharing violation",
+        27 => "filename association incomplete or invalid",
+        28 => "DDE transaction timed out",
+        29 => "DDE transaction failed",
+        30 => "DDE busy",
+        31 => "no application associated with this file type",
+        32 => "DLL not found",
+        _ => "ShellExecuteW failed",
+    };
+    Err(io::Error::new(
+        io::ErrorKind::Other,
+        format!("open: {} (ShellExecuteW code {})", msg, res).as_str(),
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn sys_that(target: &str) -> io::Result<()> {
+    let norm = normalize_windows_target(target);
+    shell_exec("open", norm.as_str(), None)
+}
+
+#[cfg(target_os = "windows")]
+fn sys_with(target: &str, app: &str) -> io::Result<()> {
+    let norm = normalize_windows_target(target);
+    let arg = quote_win_arg(norm.as_str());
+    shell_exec("open", app, Some(arg.as_str()))
+}
+
+#[cfg(target_os = "windows")]
+fn sys_reveal(path: &str) -> io::Result<()> {
+    let norm = normalize_windows_target(path);
+    let arg = format!("/select,{}", quote_win_arg(norm.as_str()));
+    shell_exec("open", "explorer.exe", Some(arg.as_str()))
+}
+
+// --- macOS -------------------------------------------------------------------
+
+#[cfg(target_os = "macos")]
+fn run_cmd(prog: &str, args: &[&str]) -> io::Result<()> {
+    let mut cmd = std::process::Command::new(prog);
+    for a in args.iter() {
+        cmd.arg(*a);
+    }
+    let status = std::task::block_on(async { cmd.status().await })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("open: `{}` exited with status {:?}", prog, status.code()).as_str(),
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sys_that(target: &str) -> io::Result<()> {
+    run_cmd("open", &[target])
+}
+
+#[cfg(target_os = "macos")]
+fn sys_with(target: &str, app: &str) -> io::Result<()> {
+    run_cmd("open", &["-a", app, target])
+}
+
+#[cfg(target_os = "macos")]
+fn sys_reveal(path: &str) -> io::Result<()> {
+    run_cmd("open", &["-R", path])
+}
+
+// --- Linux / Unix / WSL ------------------------------------------------------
+
+#[cfg(not(target_os = "windows"))]
+#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_arch = "wasm32"))]
+fn run_cmd(prog: &str, args: &[&str]) -> io::Result<()> {
+    let mut cmd = std::process::Command::new(prog);
+    for a in args.iter() {
+        cmd.arg(*a);
+    }
+    let status = std::task::block_on(async { cmd.status().await })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("open: `{}` exited with status {:?}", prog, status.code()).as_str(),
+        ))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_arch = "wasm32"))]
+fn is_wsl() -> bool {
+    match std::fs::read_to_string("/proc/version") {
+        Ok(s) => {
+            let low = s.to_ascii_lowercase();
+            low.contains("microsoft") || low.contains("wsl")
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_that(target: &str) -> io::Result<()> {
+    if is_wsl() {
+        if run_cmd("wslview", &[target]).is_ok() {
+            return Ok(());
+        }
+        if run_cmd("cmd.exe", &["/C", "start", "", target]).is_ok() {
+            return Ok(());
+        }
+    }
+    let candidates: [(&str, &[&str]); 4] = [
+        ("xdg-open", &[target]),
+        ("gio", &["open", target]),
+        ("gnome-open", &[target]),
+        ("kde-open", &[target]),
+    ];
+    let mut last_err: Option<io::Error> = None;
+    for (prog, args) in candidates.iter() {
+        match run_cmd(*prog, *args) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    match last_err {
+        Some(e) => Err(e),
+        None => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "open: no opener command found",
+        )),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_with(target: &str, app: &str) -> io::Result<()> {
+    run_cmd(app, &[target])
+}
+
+#[cfg(not(target_os = "windows"))]
+#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_reveal(path: &str) -> io::Result<()> {
+    let p = std::path::Path::new(path);
+    let dir = match p.parent() {
+        Some(parent) if parent.as_os_str().len() > 0 => parent.to_string_lossy().into_owned(),
+        _ => ".".to_string(),
+    };
+    sys_that(dir.as_str())
+}
+
+// --- WebAssembly -------------------------------------------------------------
+
+#[cfg(target_arch = "wasm32")]
+fn sys_that(_target: &str) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "open is not supported on wasm32",
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sys_with(_target: &str, _app: &str) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "open is not supported on wasm32",
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sys_reveal(_path: &str) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "open is not supported on wasm32",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_urls() {
+        assert!(is_url("https://fero-lang.github.io/registry/"));
+        assert!(is_url("http://localhost:8080/index.html"));
+        assert!(is_url("file:///C:/docs/index.html"));
+        assert!(is_url("HTTPS://EXAMPLE.COM"));
+        assert!(is_url("mailto:dev@example.com"));
+        assert!(!is_url("C:/work/doc/index.html"));
+        assert!(!is_url("/usr/local/share/doc/index.html"));
+        assert!(!is_url("target/doc/index.html"));
+    }
+
+    #[test]
+    fn normalizes_windows_paths_but_preserves_urls() {
+        assert_eq!(
+            normalize_windows_target("E:/work/project/target/doc/index.html"),
+            "E:\\work\\project\\target\\doc\\index.html"
+        );
+        assert_eq!(
+            normalize_windows_target("https://fero-lang.github.io/registry/"),
+            "https://fero-lang.github.io/registry/"
+        );
+    }
+
+    #[test]
+    fn encodes_utf16_with_surrogate_pairs() {
+        let ascii = encode_utf16_nul("ab");
+        assert_eq!(ascii, vec![97u16, 98u16, 0u16]);
+        let emoji = encode_utf16_nul("🦀");
+        assert_eq!(emoji, vec![0xD83Eu16, 0xDD80u16, 0u16]);
+    }
+
+    #[test]
+    fn rejects_empty_inputs() {
+        assert!(that("").is_err());
+        assert!(with("", "firefox").is_err());
+        assert!(with("https://example.com", "").is_err());
+        assert!(reveal("").is_err());
+    }
+}
