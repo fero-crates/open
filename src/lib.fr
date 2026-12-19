@@ -57,6 +57,7 @@ pub fn reveal(path: &str) -> io::Result<()> {
 
 // Returns `true` if `s` starts with a recognized URL scheme (`http://`,
 // `https://`, `file://`, `mailto:`, `ftp://`, `ftps://`).
+#[cfg(any(target_os = "windows", test))]
 fn is_url(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     lower.starts_with("http://")
@@ -69,6 +70,7 @@ fn is_url(s: &str) -> bool {
 
 // Normalizes a target string for Windows `ShellExecuteW`: URLs are kept
 // untouched while local paths have forward slashes replaced with backslashes.
+#[cfg(any(target_os = "windows", test))]
 fn normalize_windows_target(target: &str) -> String {
     if is_url(target) {
         return target.to_string();
@@ -78,6 +80,7 @@ fn normalize_windows_target(target: &str) -> String {
 
 // Encodes a UTF-8 string as a null-terminated UTF-16 buffer (for Win32 wide
 // APIs).
+#[cfg(any(target_os = "windows", test))]
 fn encode_utf16_nul(s: &str) -> Vec<u16> {
     let mut out: Vec<u16> = Vec::with_capacity(s.len() + 1);
     for c in s.chars() {
@@ -94,6 +97,7 @@ fn encode_utf16_nul(s: &str) -> Vec<u16> {
     out
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn quote_win_arg(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -307,7 +311,7 @@ fn sys_with(target: &str, app: &str) -> io::Result<()> {
 fn sys_reveal(path: &str) -> io::Result<()> {
     let p = std::path::Path::new(path);
     let dir = match p.parent() {
-        Some(parent) if parent.as_os_str().len() > 0 => parent.to_string_lossy().into_owned(),
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_string_lossy().into_owned(),
         _ => ".".to_string(),
     };
     sys_that(dir.as_str())
