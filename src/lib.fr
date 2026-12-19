@@ -55,9 +55,9 @@ pub fn reveal(path: &str) -> io::Result<()> {
     sys_reveal(path)
 }
 
-/// Returns `true` if `s` starts with a recognized URL scheme (`http://`,
-/// `https://`, `file://`, `mailto:`, `ftp://`, `ftps://`).
-pub fn is_url(s: &str) -> bool {
+// Returns `true` if `s` starts with a recognized URL scheme (`http://`,
+// `https://`, `file://`, `mailto:`, `ftp://`, `ftps://`).
+fn is_url(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     lower.starts_with("http://")
         || lower.starts_with("https://")
@@ -67,18 +67,18 @@ pub fn is_url(s: &str) -> bool {
         || lower.starts_with("ftps://")
 }
 
-/// Normalizes a target string for Windows `ShellExecuteW`: URLs are kept
-/// untouched while local paths have forward slashes replaced with backslashes.
-pub fn normalize_windows_target(target: &str) -> String {
+// Normalizes a target string for Windows `ShellExecuteW`: URLs are kept
+// untouched while local paths have forward slashes replaced with backslashes.
+fn normalize_windows_target(target: &str) -> String {
     if is_url(target) {
         return target.to_string();
     }
     target.replace("/", "\\")
 }
 
-/// Encodes a UTF-8 string as a null-terminated UTF-16 buffer (for Win32 wide
-/// APIs).
-pub fn encode_utf16_nul(s: &str) -> Vec<u16> {
+// Encodes a UTF-8 string as a null-terminated UTF-16 buffer (for Win32 wide
+// APIs).
+fn encode_utf16_nul(s: &str) -> Vec<u16> {
     let mut out: Vec<u16> = Vec::with_capacity(s.len() + 1);
     for c in s.chars() {
         let code = c as u32;
