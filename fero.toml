@@ -1,6 +1,6 @@
 [package]
 name = "open"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cross-platform utility to open URLs, files, and folders in the default web browser or application"
 license = "MIT"
 repository = "https://github.com/fero-crates/open"

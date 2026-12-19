@@ -22,7 +22,7 @@ use std::io;
 /// (for example, the user's default web browser for `https://` URLs and
 /// `.html` files).
 pub fn that(target: &str) -> io::Result<()> {
-    if target.len() == 0 {
+    if target.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "open: empty target",
@@ -33,7 +33,7 @@ pub fn that(target: &str) -> io::Result<()> {
 
 /// Opens a URL, file path, or directory using a specific application `app`.
 pub fn with(target: &str, app: &str) -> io::Result<()> {
-    if target.len() == 0 || app.len() == 0 {
+    if target.is_empty() || app.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "open: target and app must be non-empty",
@@ -46,7 +46,7 @@ pub fn with(target: &str, app: &str) -> io::Result<()> {
 /// Windows, Finder on macOS, or the parent directory via the default opener
 /// on Linux/Unix).
 pub fn reveal(path: &str) -> io::Result<()> {
-    if path.len() == 0 {
+    if path.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "open: empty path",
