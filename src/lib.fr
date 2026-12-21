@@ -1,14 +1,15 @@
+#![deny(missing_docs)]
+
 //! Open URLs, HTML pages, files, and folders using the system's default
 //! web browser or configured application.
 //!
 //! # Platform Behavior
 //!
-//! - **Windows**: calls Win32 `ShellExecuteW` directly via `shell32.dll`,
-//!   avoiding console flashes and `explorer.exe` path issues.
-//! - **macOS**: delegates to `open` (`open -a` for [`with`], `open -R` for
-//!   [`reveal`]).
-//! - **Linux / BSD / WSL**: uses `wslview` or `cmd.exe /C start` under WSL,
-//!   otherwise tries `xdg-open`, `gio open`, `gnome-open`, and `kde-open`.
+//! - **Windows**: calls Win32 `ShellExecuteW` directly via `shell32.dll`, avoiding console flashes
+//!   and `explorer.exe` path issues.
+//! - **macOS**: delegates to `open` (`open -a` for [`with`], `open -R` for [`reveal`]).
+//! - **Linux / BSD / WSL**: uses `wslview` or `cmd.exe /C start` under WSL, otherwise tries
+//!   `xdg-open`, `gio open`, `gnome-open`, and `kde-open`.
 //!
 //! # Example
 //!
@@ -134,10 +135,7 @@ const SW_SHOWNORMAL: i32 = 1;
 fn shell_exec(op: &str, file: &str, params: Option<&str>) -> io::Result<()> {
     let w_op = encode_utf16_nul(op);
     let w_file = encode_utf16_nul(file);
-    let w_params = match params {
-        Some(p) => Some(encode_utf16_nul(p)),
-        None => None,
-    };
+    let w_params = params.map(encode_utf16_nul);
     let p_params = match &w_params {
         Some(v) => v.as_ptr(),
         None => std::ptr::null(),
