@@ -14,7 +14,7 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
-          # - macos-latest
+          - macos-latest
           - windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,12 +33,19 @@ jobs:
           irm https://raw.githubusercontent.com/fero-lang/fero/main/install.ps1 | iex
           "$env:USERPROFILE\.fero\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Test
-        run: fero test --check -D warnings
-
       - name: Check formatting
         if: runner.os != 'Windows'
         run: fero fmt --check
+
+      - name: Check all targets
+        run: fero check --all-targets -D warnings
+
+      - name: Cross-check wasm32
+        if: runner.os == 'Linux'
+        run: fero check --target js-wasm32 -D warnings
+
+      - name: Test
+        run: fero test
 
       - name: Check documentation
         run: fero doc --no-deps -D warnings

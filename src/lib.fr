@@ -3,18 +3,43 @@
 //! Open URLs, HTML pages, files, and folders using the system's default
 //! web browser or configured application.
 //!
+//! Both synchronous ([`that`], [`with`], [`reveal`]) and asynchronous
+//! ([`that_async`], [`with_async`], [`reveal_async`]) APIs are provided.
+//! Callers running inside an async runtime should prefer the `*_async`
+//! functions to avoid blocking or calling `std::task::block_on` from an
+//! async worker thread.
+//!
 //! # Platform Behavior
 //!
 //! - **Windows**: calls Win32 `ShellExecuteW` directly via `shell32.dll`, avoiding console flashes
-//!   and `explorer.exe` path issues.
-//! - **macOS**: delegates to `open` (`open -a` for [`with`], `open -R` for [`reveal`]).
-//! - **Linux / BSD / WSL**: uses `wslview` or `cmd.exe /C start` under WSL, otherwise tries
-//!   `xdg-open`, `gio open`, `gnome-open`, and `kde-open`.
+//!   and `explorer.exe` path issues. [`reveal`] and [`reveal_async`] canonicalize relative paths
+//!   before invoking `explorer.exe /select`.
+//! - **macOS**: delegates to `/usr/bin/open` (`-a` for [`with`] / [`with_async`], `-R` for
+//!   [`reveal`] / [`reveal_async`]).
+//! - **Linux / BSD / WSL**: under WSL tries `wslview`, `cmd.exe /D /V:OFF /C start` (escaping shell
+//!   metacharacters), and `powershell.exe`, otherwise tries `xdg-open`, `gio open`, `gnome-open`,
+//!   and `kde-open`. [`with`] and [`with_async`] spawn the target application detached so callers
+//!   do not block until the application exits.
+//! - **WebAssembly (`wasm32`)**: returns `std::io::ErrorKind::Unsupported`.
 //!
-//! # Example
+//! # Examples
 //!
-//! ```no_run
-//! open::that("https://fero-lang.github.io/registry/").unwrap();
+//! Synchronous usage:
+//!
+//! ```fero,no_run
+//! fn main() -> std::io::Result<()> {
+//!     open::that("https://fero-lang.github.io/registry/")?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Asynchronous usage:
+//!
+//! ```fero,no_run
+//! async fn main() -> std::io::Result<()> {
+//!     open::that_async("https://fero-lang.github.io/registry/").await?;
+//!     Ok(())
+//! }
 //! ```
 
 use std::{io, path::Path};
@@ -22,6 +47,24 @@ use std::{io, path::Path};
 /// Opens a URL, file path, or directory with the system's default handler
 /// (for example, the user's default web browser for `https://` URLs and
 /// `.html` files).
+///
+/// On Unix, this blocks using `std::task::block_on` while waiting for the
+/// platform launcher command; use [`that_async`] when calling from async code.
+///
+/// # Errors
+///
+/// Returns `std::io::ErrorKind::InvalidInput` if `target` is empty,
+/// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
+/// launching the default handler fails.
+///
+/// # Example
+///
+/// ```fero,no_run
+/// fn main() -> std::io::Result<()> {
+///     open::that("https://fero-lang.github.io/registry/")?;
+///     Ok(())
+/// }
+/// ```
 pub fn that<P: AsRef<Path>>(target: P) -> io::Result<()> {
     let target = target.as_ref().to_string_lossy();
     if target.is_empty() {
@@ -34,6 +77,26 @@ pub fn that<P: AsRef<Path>>(target: P) -> io::Result<()> {
 }
 
 /// Opens a URL, file path, or directory using a specific application `app`.
+///
+/// On Linux/Unix, `app` is spawned detached so this function returns as soon
+/// as the process starts rather than waiting for the application to close.
+/// On macOS, `/usr/bin/open -a` is invoked via `std::task::block_on`; use
+/// [`with_async`] when calling from async code.
+///
+/// # Errors
+///
+/// Returns `std::io::ErrorKind::InvalidInput` if `target` or `app` is empty,
+/// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
+/// launching `app` fails.
+///
+/// # Example
+///
+/// ```fero,no_run
+/// fn main() -> std::io::Result<()> {
+///     open::with("https://fero-lang.github.io/registry/", "firefox")?;
+///     Ok(())
+/// }
+/// ```
 pub fn with<P: AsRef<Path>>(target: P, app: &str) -> io::Result<()> {
     let target = target.as_ref().to_string_lossy();
     if target.is_empty() || app.is_empty() {
@@ -48,6 +111,24 @@ pub fn with<P: AsRef<Path>>(target: P, app: &str) -> io::Result<()> {
 /// Reveals a file or directory in the platform's file manager (Explorer on
 /// Windows, Finder on macOS, or the parent directory via the default opener
 /// on Linux/Unix).
+///
+/// On Unix, this blocks using `std::task::block_on`; use [`reveal_async`]
+/// when calling from async code.
+///
+/// # Errors
+///
+/// Returns `std::io::ErrorKind::InvalidInput` if `path` is empty,
+/// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
+/// launching the file manager fails.
+///
+/// # Example
+///
+/// ```fero,no_run
+/// fn main() -> std::io::Result<()> {
+///     open::reveal("README.md")?;
+///     Ok(())
+/// }
+/// ```
 pub fn reveal<P: AsRef<Path>>(path: P) -> io::Result<()> {
     let path = path.as_ref().to_string_lossy();
     if path.is_empty() {
@@ -59,20 +140,125 @@ pub fn reveal<P: AsRef<Path>>(path: P) -> io::Result<()> {
     sys_reveal(path.as_ref())
 }
 
-// Returns `true` if `s` starts with a recognized URL scheme (`http://`,
-// `https://`, `file://`, `mailto:`, `ftp://`, `ftps://`).
-#[cfg(any(target_os = "windows", test))]
-fn is_url(s: &str) -> bool {
-    let lower = s.to_ascii_lowercase();
-    lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("file://")
-        || lower.starts_with("mailto:")
-        || lower.starts_with("ftp://")
-        || lower.starts_with("ftps://")
+/// Asynchronously opens a URL, file path, or directory with the system's
+/// default handler.
+///
+/// Prefer this over [`that`] inside async functions and tasks.
+///
+/// # Errors
+///
+/// Returns `std::io::ErrorKind::InvalidInput` if `target` is empty,
+/// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
+/// launching the default handler fails.
+///
+/// # Example
+///
+/// ```fero,no_run
+/// async fn main() -> std::io::Result<()> {
+///     open::that_async("https://fero-lang.github.io/registry/").await?;
+///     Ok(())
+/// }
+/// ```
+pub async fn that_async<P: AsRef<Path>>(target: P) -> io::Result<()> {
+    let target = target.as_ref().to_string_lossy().into_owned();
+    if target.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "open: empty target",
+        ));
+    }
+    sys_that_async(target.as_str()).await
 }
 
-// Normalizes a target string for Windows `ShellExecuteW`: URLs are kept
+/// Asynchronously opens a URL, file path, or directory using a specific
+/// application `app`.
+///
+/// Prefer this over [`with`] inside async functions and tasks.
+///
+/// # Errors
+///
+/// Returns `std::io::ErrorKind::InvalidInput` if `target` or `app` is empty,
+/// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
+/// launching `app` fails.
+///
+/// # Example
+///
+/// ```fero,no_run
+/// async fn main() -> std::io::Result<()> {
+///     open::with_async("https://fero-lang.github.io/registry/", "firefox").await?;
+///     Ok(())
+/// }
+/// ```
+pub async fn with_async<P: AsRef<Path>>(target: P, app: &str) -> io::Result<()> {
+    let target = target.as_ref().to_string_lossy().into_owned();
+    if target.is_empty() || app.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "open: target and app must be non-empty",
+        ));
+    }
+    sys_with_async(target.as_str(), app).await
+}
+
+/// Asynchronously reveals a file or directory in the platform's file manager
+/// (Explorer on Windows, Finder on macOS, or the parent directory via the
+/// default opener on Linux/Unix).
+///
+/// Prefer this over [`reveal`] inside async functions and tasks.
+///
+/// # Errors
+///
+/// Returns `std::io::ErrorKind::InvalidInput` if `path` is empty,
+/// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
+/// launching the file manager fails.
+///
+/// # Example
+///
+/// ```fero,no_run
+/// async fn main() -> std::io::Result<()> {
+///     open::reveal_async("README.md").await?;
+///     Ok(())
+/// }
+/// ```
+pub async fn reveal_async<P: AsRef<Path>>(path: P) -> io::Result<()> {
+    let path = path.as_ref().to_string_lossy().into_owned();
+    if path.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "open: empty path",
+        ));
+    }
+    sys_reveal_async(path.as_str()).await
+}
+
+// --- Windows helpers ---------------------------------------------------------
+
+// Returns `true` if `s` starts with a valid RFC 3986 URI scheme
+// (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`) of length >= 2 followed
+// by at least one character. Requiring a scheme length of at least 2 avoids
+// confusing single-letter Windows drive prefixes (`C:/...`, `E:\...`) with
+// URI schemes.
+#[cfg(any(target_os = "windows", test))]
+fn is_url(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let mut i = 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b':' {
+            return i >= 2 && i + 1 < bytes.len();
+        }
+        if !(b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.') {
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+// Normalizes a target string for Windows `ShellExecuteW`: URIs are kept
 // untouched while local paths have forward slashes replaced with backslashes.
 #[cfg(any(target_os = "windows", test))]
 fn normalize_windows_target(target: &str) -> String {
@@ -80,6 +266,23 @@ fn normalize_windows_target(target: &str) -> String {
         return target.to_string();
     }
     target.replace("/", "\\")
+}
+
+// Strips the Windows extended-length verbatim prefix (`\\?\` or `\\?\UNC\`)
+// produced by `std::fs::canonicalize`, because `explorer.exe /select` does
+// not accept verbatim-prefixed paths.
+#[cfg(any(target_os = "windows", test))]
+fn strip_win_verbatim_prefix(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix("\\\\?\\UNC\\") {
+        let mut out = String::with_capacity(rest.len() + 2);
+        out.push_str("\\\\");
+        out.push_str(rest);
+        return out;
+    }
+    if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        return rest.to_string();
+    }
+    s.to_string()
 }
 
 // Encodes a UTF-8 string as a null-terminated UTF-16 buffer (for Win32 wide
@@ -101,16 +304,34 @@ fn encode_utf16_nul(s: &str) -> Vec<u16> {
     out
 }
 
+// Quotes an argument following Windows `CommandLineToArgvW` / C runtime rules:
+// backslashes are doubled when immediately preceding a double quote or the
+// closing quote so trailing backslashes (such as `C:\dir\`) do not escape the
+// closing delimiter.
 #[cfg(any(target_os = "windows", test))]
 fn quote_win_arg(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
+    let mut backslashes: usize = 0;
     for c in s.chars() {
-        if c == '"' {
-            out.push_str("\\\"");
+        if c == '\\' {
+            backslashes += 1;
+        } else if c == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
         } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
             out.push(c);
         }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
     }
     out.push('"');
     out
@@ -178,6 +399,23 @@ fn shell_exec(op: &str, file: &str, params: Option<&str>) -> io::Result<()> {
 }
 
 #[cfg(target_os = "windows")]
+fn resolve_windows_reveal_path(path: &str) -> String {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        let s = canon.to_string_lossy();
+        return strip_win_verbatim_prefix(s.as_ref());
+    }
+    let p = Path::new(path);
+    if p.is_relative() {
+        if let Ok(cwd) = std::env::current_dir() {
+            let joined = cwd.join(p);
+            let s = joined.to_string_lossy();
+            return normalize_windows_target(s.as_ref());
+        }
+    }
+    normalize_windows_target(path)
+}
+
+#[cfg(target_os = "windows")]
 fn sys_that(target: &str) -> io::Result<()> {
     let norm = normalize_windows_target(target);
     shell_exec("open", norm.as_str(), None)
@@ -192,69 +430,210 @@ fn sys_with(target: &str, app: &str) -> io::Result<()> {
 
 #[cfg(target_os = "windows")]
 fn sys_reveal(path: &str) -> io::Result<()> {
-    let norm = normalize_windows_target(path);
-    let arg = format!("/select,{}", quote_win_arg(norm.as_str()));
+    let resolved = resolve_windows_reveal_path(path);
+    let arg = format!("/select,{}", quote_win_arg(resolved.as_str()));
     shell_exec("open", "explorer.exe", Some(arg.as_str()))
+}
+
+#[cfg(target_os = "windows")]
+async fn run_blocking<F: FnOnce() -> io::Result<()> + Send + 'static>(f: F) -> io::Result<()> {
+    match std::task::spawn_blocking(f).await {
+        Ok(res) => res,
+        Err(e) => Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("open: {}", e).as_str(),
+        )),
+    }
+}
+
+#[cfg(target_os = "windows")]
+async fn sys_that_async(target: &str) -> io::Result<()> {
+    let target = target.to_string();
+    run_blocking(move || sys_that(target.as_str())).await
+}
+
+#[cfg(target_os = "windows")]
+async fn sys_with_async(target: &str, app: &str) -> io::Result<()> {
+    let target = target.to_string();
+    let app = app.to_string();
+    run_blocking(move || sys_with(target.as_str(), app.as_str())).await
+}
+
+#[cfg(target_os = "windows")]
+async fn sys_reveal_async(path: &str) -> io::Result<()> {
+    let path = path.to_string();
+    run_blocking(move || sys_reveal(path.as_str())).await
+}
+
+// --- Shared Unix command helpers ---------------------------------------------
+
+#[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
+fn build_cmd(prog: &str, args: &[&str]) -> std::process::Command {
+    let mut cmd = std::process::Command::new(prog);
+    for a in args.iter() {
+        cmd.arg(*a);
+    }
+    cmd
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
+async fn run_cmd_status(mut cmd: std::process::Command, prog: &str) -> io::Result<()> {
+    let status = cmd.status().await?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("open: `{}` exited with status {:?}", prog, status.code()).as_str(),
+        ))
+    }
 }
 
 // --- macOS -------------------------------------------------------------------
 
 #[cfg(target_os = "macos")]
-fn run_cmd(prog: &str, args: &[&str]) -> io::Result<()> {
-    let mut cmd = std::process::Command::new(prog);
-    for a in args.iter() {
-        cmd.arg(*a);
-    }
-    let status = std::task::block_on(async { cmd.status().await })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("open: `{}` exited with status {:?}", prog, status.code()).as_str(),
-        ))
-    }
+const MACOS_OPEN: &str = "/usr/bin/open";
+
+#[cfg(target_os = "macos")]
+async fn sys_that_async(target: &str) -> io::Result<()> {
+    let cmd = build_cmd(MACOS_OPEN, &[target]);
+    run_cmd_status(cmd, MACOS_OPEN).await
+}
+
+#[cfg(target_os = "macos")]
+async fn sys_with_async(target: &str, app: &str) -> io::Result<()> {
+    let cmd = build_cmd(MACOS_OPEN, &["-a", app, target]);
+    run_cmd_status(cmd, MACOS_OPEN).await
+}
+
+#[cfg(target_os = "macos")]
+async fn sys_reveal_async(path: &str) -> io::Result<()> {
+    let cmd = build_cmd(MACOS_OPEN, &["-R", path]);
+    run_cmd_status(cmd, MACOS_OPEN).await
 }
 
 #[cfg(target_os = "macos")]
 fn sys_that(target: &str) -> io::Result<()> {
-    run_cmd("open", &[target])
+    std::task::block_on(sys_that_async(target))
 }
 
 #[cfg(target_os = "macos")]
 fn sys_with(target: &str, app: &str) -> io::Result<()> {
-    run_cmd("open", &["-a", app, target])
+    std::task::block_on(sys_with_async(target, app))
 }
 
 #[cfg(target_os = "macos")]
 fn sys_reveal(path: &str) -> io::Result<()> {
-    run_cmd("open", &["-R", path])
+    std::task::block_on(sys_reveal_async(path))
+}
+
+// --- WSL escaping helpers ----------------------------------------------------
+
+// Escapes `target` for `cmd.exe /D /V:OFF /C start "" <arg>` under WSL.
+//
+// Returns `None` when `target` contains characters that cannot be safely
+// passed through `cmd.exe` (NUL, CR, LF, double quotes, or spaces combined
+// with `%` or a trailing backslash).
+#[cfg(any(
+    all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_arch = "wasm32")
+    ),
+    test
+))]
+fn escape_wsl_cmd_target(target: &str) -> Option<String> {
+    let mut has_space = false;
+    for c in target.chars() {
+        if c == '\0' || c == '\r' || c == '\n' || c == '"' {
+            return None;
+        }
+        if c == ' ' || c == '\t' {
+            has_space = true;
+        }
+    }
+    if has_space {
+        // WSL interop wraps argv elements containing whitespace in double
+        // quotes. Inside double quotes with `/D /V:OFF`, cmd shell operators
+        // (`&`, `|`, `<`, `>`, `^`, `(`, `)`) are literal, while `%` still
+        // triggers environment variable expansion and a trailing `\` interacts
+        // poorly with quoting.
+        if target.contains('%') || target.ends_with('\\') {
+            return None;
+        }
+        return Some(target.to_string());
+    }
+    // Without whitespace or quotes, WSL passes the argument unquoted; escape
+    // every `cmd.exe` metacharacter (including `%` to prevent `%VAR%`
+    // expansion) with `^`.
+    let mut out = String::with_capacity(target.len());
+    for c in target.chars() {
+        match c {
+            '&' | '|' | '<' | '>' | '^' | '(' | ')' | '%' | '!' | ';' | ',' | '=' => {
+                out.push('^');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+// Builds a safe PowerShell `Start-Process` command string using a single-quoted
+// literal (where only single quotes are special and doubled to `''`). Rejects
+// control characters and Unicode smart quotes that PowerShell also parses as
+// string delimiters.
+#[cfg(any(
+    all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_arch = "wasm32")
+    ),
+    test
+))]
+fn build_wsl_powershell_command(target: &str) -> Option<String> {
+    for c in target.chars() {
+        match c {
+            '\0' | '\r' | '\n' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::with_capacity(target.len() + 26);
+    out.push_str("Start-Process -FilePath '");
+    for c in target.chars() {
+        if c == '\'' {
+            out.push_str("''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    Some(out)
 }
 
 // --- Linux / Unix / WSL ------------------------------------------------------
 
-#[cfg(not(target_os = "windows"))]
-#[cfg(not(target_os = "macos"))]
-#[cfg(not(target_arch = "wasm32"))]
-fn run_cmd(prog: &str, args: &[&str]) -> io::Result<()> {
-    let mut cmd = std::process::Command::new(prog);
-    for a in args.iter() {
-        cmd.arg(*a);
-    }
-    let status = std::task::block_on(async { cmd.status().await })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("open: `{}` exited with status {:?}", prog, status.code()).as_str(),
-        ))
-    }
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+fn spawn_cmd(prog: &str, args: &[&str]) -> io::Result<()> {
+    let mut cmd = build_cmd(prog, args);
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::null());
+    let _child = cmd.spawn()?;
+    Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
-#[cfg(not(target_os = "macos"))]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
 fn is_wsl() -> bool {
     match std::fs::read_to_string("/proc/version") {
         Ok(s) => {
@@ -265,83 +644,187 @@ fn is_wsl() -> bool {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-#[cfg(not(target_os = "macos"))]
-#[cfg(not(target_arch = "wasm32"))]
-fn sys_that(target: &str) -> io::Result<()> {
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+fn record_err(first_real: &mut Option<io::Error>, last: &mut Option<io::Error>, err: io::Error) {
+    if first_real.is_none() && err.kind() != io::ErrorKind::NotFound {
+        *first_real = Some(err);
+    } else {
+        *last = Some(err);
+    }
+}
+
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+async fn sys_that_async(target: &str) -> io::Result<()> {
     if is_wsl() {
-        if run_cmd("wslview", &[target]).is_ok() {
+        let wslview = build_cmd("wslview", &[target]);
+        if run_cmd_status(wslview, "wslview").await.is_ok() {
             return Ok(());
         }
-        if run_cmd("cmd.exe", &["/C", "start", "", target]).is_ok() {
-            return Ok(());
+        if let Some(escaped) = escape_wsl_cmd_target(target) {
+            let cmd = build_cmd(
+                "cmd.exe",
+                &["/D", "/V:OFF", "/C", "start", "", escaped.as_str()],
+            );
+            if run_cmd_status(cmd, "cmd.exe").await.is_ok() {
+                return Ok(());
+            }
+        }
+        if let Some(ps_cmd) = build_wsl_powershell_command(target) {
+            let cmd = build_cmd(
+                "powershell.exe",
+                &["-NoProfile", "-NonInteractive", "-Command", ps_cmd.as_str()],
+            );
+            if run_cmd_status(cmd, "powershell.exe").await.is_ok() {
+                return Ok(());
+            }
         }
     }
-    let candidates: [(&str, &[&str]); 4] = [
-        ("xdg-open", &[target]),
-        ("gio", &["open", target]),
-        ("gnome-open", &[target]),
-        ("kde-open", &[target]),
-    ];
+
+    let mut first_real: Option<io::Error> = None;
     let mut last_err: Option<io::Error> = None;
-    for (prog, args) in candidates.iter() {
-        match run_cmd(*prog, *args) {
-            Ok(()) => return Ok(()),
-            Err(e) => last_err = Some(e),
-        }
+
+    let xdg = build_cmd("xdg-open", &[target]);
+    match run_cmd_status(xdg, "xdg-open").await {
+        Ok(()) => return Ok(()),
+        Err(e) => record_err(&mut first_real, &mut last_err, e),
     }
-    match last_err {
+
+    let gio = build_cmd("gio", &["open", target]);
+    match run_cmd_status(gio, "gio").await {
+        Ok(()) => return Ok(()),
+        Err(e) => record_err(&mut first_real, &mut last_err, e),
+    }
+
+    let gnome = build_cmd("gnome-open", &[target]);
+    match run_cmd_status(gnome, "gnome-open").await {
+        Ok(()) => return Ok(()),
+        Err(e) => record_err(&mut first_real, &mut last_err, e),
+    }
+
+    let kde = build_cmd("kde-open", &[target]);
+    match run_cmd_status(kde, "kde-open").await {
+        Ok(()) => return Ok(()),
+        Err(e) => record_err(&mut first_real, &mut last_err, e),
+    }
+
+    match first_real {
         Some(e) => Err(e),
-        None => Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "open: no opener command found",
-        )),
+        None => match last_err {
+            Some(e) => Err(e),
+            None => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "open: no opener command found",
+            )),
+        },
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-#[cfg(not(target_os = "macos"))]
-#[cfg(not(target_arch = "wasm32"))]
-fn sys_with(target: &str, app: &str) -> io::Result<()> {
-    run_cmd(app, &[target])
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+fn sys_that(target: &str) -> io::Result<()> {
+    std::task::block_on(sys_that_async(target))
 }
 
-#[cfg(not(target_os = "windows"))]
-#[cfg(not(target_os = "macos"))]
-#[cfg(not(target_arch = "wasm32"))]
-fn sys_reveal(path: &str) -> io::Result<()> {
-    let p = std::path::Path::new(path);
-    let dir = match p.parent() {
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+fn sys_with(target: &str, app: &str) -> io::Result<()> {
+    spawn_cmd(app, &[target])
+}
+
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+async fn sys_with_async(target: &str, app: &str) -> io::Result<()> {
+    std::future::ready(spawn_cmd(app, &[target])).await
+}
+
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+fn reveal_dir(path: &str) -> String {
+    let p = Path::new(path);
+    match p.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_string_lossy().into_owned(),
         _ => ".".to_string(),
-    };
+    }
+}
+
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+fn sys_reveal(path: &str) -> io::Result<()> {
+    let dir = reveal_dir(path);
     sys_that(dir.as_str())
+}
+
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+async fn sys_reveal_async(path: &str) -> io::Result<()> {
+    let dir = reveal_dir(path);
+    sys_that_async(dir.as_str()).await
 }
 
 // --- WebAssembly -------------------------------------------------------------
 
 #[cfg(target_arch = "wasm32")]
-fn sys_that(_target: &str) -> io::Result<()> {
+fn unsupported() -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "open is not supported on wasm32",
     ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sys_that(_target: &str) -> io::Result<()> {
+    unsupported()
 }
 
 #[cfg(target_arch = "wasm32")]
 fn sys_with(_target: &str, _app: &str) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "open is not supported on wasm32",
-    ))
+    unsupported()
 }
 
 #[cfg(target_arch = "wasm32")]
 fn sys_reveal(_path: &str) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "open is not supported on wasm32",
-    ))
+    unsupported()
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn sys_that_async(_target: &str) -> io::Result<()> {
+    std::future::ready(unsupported()).await
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn sys_with_async(_target: &str, _app: &str) -> io::Result<()> {
+    std::future::ready(unsupported()).await
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn sys_reveal_async(_path: &str) -> io::Result<()> {
+    std::future::ready(unsupported()).await
 }
 
 #[cfg(test)]
@@ -355,9 +838,21 @@ mod tests {
         assert!(is_url("file:///C:/docs/index.html"));
         assert!(is_url("HTTPS://EXAMPLE.COM"));
         assert!(is_url("mailto:dev@example.com"));
+        assert!(is_url("vscode://file/c:/work/main.fr"));
+        assert!(is_url("slack://open"));
+        assert!(is_url("ms-settings:display"));
+        assert!(is_url("tel:+1234567890"));
+        assert!(is_url("git+ssh://example.com/repo.git"));
+        assert!(is_url("z39.50r://example.com"));
+
         assert!(!is_url("C:/work/doc/index.html"));
+        assert!(!is_url("C:\\work\\doc\\index.html"));
+        assert!(!is_url("c:foo.txt"));
         assert!(!is_url("/usr/local/share/doc/index.html"));
         assert!(!is_url("target/doc/index.html"));
+        assert!(!is_url("123://not-a-scheme"));
+        assert!(!is_url("ab:"));
+        assert!(!is_url("foo bar:baz"));
     }
 
     #[test]
@@ -370,6 +865,76 @@ mod tests {
             normalize_windows_target("https://fero-lang.github.io/registry/"),
             "https://fero-lang.github.io/registry/"
         );
+        assert_eq!(
+            normalize_windows_target("vscode://file/c:/work/main.fr"),
+            "vscode://file/c:/work/main.fr"
+        );
+        assert_eq!(
+            normalize_windows_target("ms-settings:display"),
+            "ms-settings:display"
+        );
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            strip_win_verbatim_prefix("\\\\?\\C:\\work\\index.html"),
+            "C:\\work\\index.html"
+        );
+        assert_eq!(
+            strip_win_verbatim_prefix("\\\\?\\UNC\\server\\share\\file.txt"),
+            "\\\\server\\share\\file.txt"
+        );
+        assert_eq!(
+            strip_win_verbatim_prefix("C:\\work\\index.html"),
+            "C:\\work\\index.html"
+        );
+    }
+
+    #[test]
+    fn quotes_windows_args_with_backslashes() {
+        assert_eq!(quote_win_arg("C:\\dir\\file.txt"), "\"C:\\dir\\file.txt\"");
+        assert_eq!(quote_win_arg("C:\\dir\\"), "\"C:\\dir\\\\\"");
+        assert_eq!(quote_win_arg("a\\\"b"), "\"a\\\\\\\"b\"");
+        assert_eq!(quote_win_arg("a\\\\\"b"), "\"a\\\\\\\\\\\"b\"");
+        assert_eq!(quote_win_arg("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(quote_win_arg("\\\\"), "\"\\\\\\\\\"");
+    }
+
+    #[test]
+    fn escapes_wsl_cmd_targets() {
+        assert_eq!(
+            escape_wsl_cmd_target("https://example.com/?a=1&b=2"),
+            Some("https://example.com/?a^=1^&b^=2".to_string())
+        );
+        assert_eq!(
+            escape_wsl_cmd_target("https://example.com/?q=%PATH%&x=a|b^c(d)<e>!f"),
+            Some("https://example.com/?q^=^%PATH^%^&x^=a^|b^^c^(d^)^<e^>^!f".to_string())
+        );
+        assert_eq!(
+            escape_wsl_cmd_target("C:\\My Files\\doc.pdf"),
+            Some("C:\\My Files\\doc.pdf".to_string())
+        );
+        assert_eq!(escape_wsl_cmd_target("foo\ncalc.exe"), None);
+        assert_eq!(escape_wsl_cmd_target("foo\rcalc.exe"), None);
+        assert_eq!(escape_wsl_cmd_target("foo\0bar"), None);
+        assert_eq!(escape_wsl_cmd_target("foo\" & calc.exe"), None);
+        assert_eq!(escape_wsl_cmd_target("C:\\My Files\\100% done.pdf"), None);
+        assert_eq!(escape_wsl_cmd_target("C:\\My Files\\"), None);
+    }
+
+    #[test]
+    fn builds_wsl_powershell_commands() {
+        assert_eq!(
+            build_wsl_powershell_command("https://example.com/?a=1&b=2"),
+            Some("Start-Process -FilePath 'https://example.com/?a=1&b=2'".to_string())
+        );
+        assert_eq!(
+            build_wsl_powershell_command("C:\\O'Brien\\100% done.pdf"),
+            Some("Start-Process -FilePath 'C:\\O''Brien\\100% done.pdf'".to_string())
+        );
+        assert_eq!(build_wsl_powershell_command("foo\nbar"), None);
+        assert_eq!(build_wsl_powershell_command("foo\u{2018}bar"), None);
     }
 
     #[test]
@@ -386,5 +951,13 @@ mod tests {
         assert!(with("", "firefox").is_err());
         assert!(with("https://example.com", "").is_err());
         assert!(reveal("").is_err());
+    }
+
+    #[test]
+    async fn rejects_empty_inputs_async() {
+        assert!(that_async("").await.is_err());
+        assert!(with_async("", "firefox").await.is_err());
+        assert!(with_async("https://example.com", "").await.is_err());
+        assert!(reveal_async("").await.is_err());
     }
 }

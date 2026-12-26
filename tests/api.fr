@@ -1,0 +1,133 @@
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+#[test]
+fn sync_rejects_empty_inputs() {
+    let err = open::that("").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+    let err = open::with("", "firefox").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+    let err = open::with("https://example.com", "").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+    let err = open::reveal("").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+async fn async_rejects_empty_inputs() {
+    let err = open::that_async("").await.unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+    let err = open::with_async("", "firefox").await.unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+    let err = open::with_async("https://example.com", "")
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+    let err = open::reveal_async("").await.unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn accepts_various_path_types() {
+    assert_eq!(
+        open::that(String::new()).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        open::that(Path::new("")).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        open::reveal(PathBuf::new()).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        open::with(PathBuf::new(), "firefox").unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+async fn async_accepts_various_path_types() {
+    assert_eq!(
+        open::that_async(String::new()).await.unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        open::that_async(Path::new("")).await.unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        open::reveal_async(PathBuf::new()).await.unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        open::with_async(PathBuf::new(), "firefox")
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn with_missing_app_returns_not_found() {
+    let err = open::with("https://example.com", "fero-open-nonexistent-app-xyz-12345").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}
+
+#[cfg(all(
+    not(target_os = "windows"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+async fn with_async_missing_app_returns_not_found() {
+    let err = open::with_async("https://example.com", "fero-open-nonexistent-app-xyz-12345")
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}
+
+#[cfg(target_arch = "wasm32")]
+#[test]
+fn wasm32_returns_unsupported() {
+    assert_eq!(
+        open::that("https://example.com").unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        open::with("https://example.com", "browser")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        open::reveal("README.md").unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+}
+
+#[cfg(target_arch = "wasm32")]
+#[test]
+async fn wasm32_async_returns_unsupported() {
+    let r1 = open::that_async("https://example.com").await;
+    assert_eq!(r1.unwrap_err().kind(), io::ErrorKind::Unsupported);
+    let r2 = open::with_async("https://example.com", "browser").await;
+    assert_eq!(r2.unwrap_err().kind(), io::ErrorKind::Unsupported);
+    let r3 = open::reveal_async("README.md").await;
+    assert_eq!(r3.unwrap_err().kind(), io::ErrorKind::Unsupported);
+}
