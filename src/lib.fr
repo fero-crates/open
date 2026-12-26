@@ -954,10 +954,12 @@ mod tests {
     }
 
     #[test]
-    async fn rejects_empty_inputs_async() {
-        assert!(that_async("").await.is_err());
-        assert!(with_async("", "firefox").await.is_err());
-        assert!(with_async("https://example.com", "").await.is_err());
-        assert!(reveal_async("").await.is_err());
+    fn rejects_empty_inputs_async() {
+        std::task::block_on(async {
+            assert!(that_async("").await.is_err());
+            assert!(with_async("", "firefox").await.is_err());
+            assert!(with_async("https://example.com", "").await.is_err());
+            assert!(reveal_async("").await.is_err());
+        });
     }
 }
