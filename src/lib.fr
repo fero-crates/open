@@ -53,7 +53,7 @@ use std::{io, path::Path};
 ///
 /// # Errors
 ///
-/// Returns `std::io::ErrorKind::InvalidInput` if `target` is empty,
+/// Returns `std::io::ErrorKind::InvalidInput` if `target` is empty or not UTF-8,
 /// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
 /// launching the default handler fails.
 ///
@@ -66,14 +66,8 @@ use std::{io, path::Path};
 /// }
 /// ```
 pub fn that<P: AsRef<Path>>(target: P) -> io::Result<()> {
-    let target = target.as_ref().to_string_lossy();
-    if target.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "open: empty target",
-        ));
-    }
-    sys_that(target.as_ref())
+    let target = checked_target(target.as_ref(), "open: empty target")?;
+    sys_that(target.as_str())
 }
 
 /// Opens a URL, file path, or directory using a specific application `app`.
@@ -85,7 +79,8 @@ pub fn that<P: AsRef<Path>>(target: P) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns `std::io::ErrorKind::InvalidInput` if `target` or `app` is empty,
+/// Returns `std::io::ErrorKind::InvalidInput` if `target` or `app` is empty or
+/// `target` is not UTF-8,
 /// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
 /// launching `app` fails.
 ///
@@ -98,14 +93,11 @@ pub fn that<P: AsRef<Path>>(target: P) -> io::Result<()> {
 /// }
 /// ```
 pub fn with<P: AsRef<Path>>(target: P, app: &str) -> io::Result<()> {
-    let target = target.as_ref().to_string_lossy();
-    if target.is_empty() || app.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "open: target and app must be non-empty",
-        ));
+    let target = checked_target(target.as_ref(), "open: target and app must be non-empty")?;
+    if app.is_empty() {
+        return Err(invalid_input("open: target and app must be non-empty"));
     }
-    sys_with(target.as_ref(), app)
+    sys_with(target.as_str(), app)
 }
 
 /// Reveals a file or directory in the platform's file manager (Explorer on
@@ -117,7 +109,7 @@ pub fn with<P: AsRef<Path>>(target: P, app: &str) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns `std::io::ErrorKind::InvalidInput` if `path` is empty,
+/// Returns `std::io::ErrorKind::InvalidInput` if `path` is empty or not UTF-8,
 /// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
 /// launching the file manager fails.
 ///
@@ -130,14 +122,8 @@ pub fn with<P: AsRef<Path>>(target: P, app: &str) -> io::Result<()> {
 /// }
 /// ```
 pub fn reveal<P: AsRef<Path>>(path: P) -> io::Result<()> {
-    let path = path.as_ref().to_string_lossy();
-    if path.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "open: empty path",
-        ));
-    }
-    sys_reveal(path.as_ref())
+    let path = checked_target(path.as_ref(), "open: empty path")?;
+    sys_reveal(path.as_str())
 }
 
 /// Asynchronously opens a URL, file path, or directory with the system's
@@ -147,7 +133,7 @@ pub fn reveal<P: AsRef<Path>>(path: P) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns `std::io::ErrorKind::InvalidInput` if `target` is empty,
+/// Returns `std::io::ErrorKind::InvalidInput` if `target` is empty or not UTF-8,
 /// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
 /// launching the default handler fails.
 ///
@@ -160,13 +146,7 @@ pub fn reveal<P: AsRef<Path>>(path: P) -> io::Result<()> {
 /// }
 /// ```
 pub async fn that_async<P: AsRef<Path>>(target: P) -> io::Result<()> {
-    let target = target.as_ref().to_string_lossy().into_owned();
-    if target.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "open: empty target",
-        ));
-    }
+    let target = checked_target(target.as_ref(), "open: empty target")?;
     sys_that_async(target.as_str()).await
 }
 
@@ -177,7 +157,8 @@ pub async fn that_async<P: AsRef<Path>>(target: P) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns `std::io::ErrorKind::InvalidInput` if `target` or `app` is empty,
+/// Returns `std::io::ErrorKind::InvalidInput` if `target` or `app` is empty or
+/// `target` is not UTF-8,
 /// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
 /// launching `app` fails.
 ///
@@ -190,12 +171,9 @@ pub async fn that_async<P: AsRef<Path>>(target: P) -> io::Result<()> {
 /// }
 /// ```
 pub async fn with_async<P: AsRef<Path>>(target: P, app: &str) -> io::Result<()> {
-    let target = target.as_ref().to_string_lossy().into_owned();
-    if target.is_empty() || app.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "open: target and app must be non-empty",
-        ));
+    let target = checked_target(target.as_ref(), "open: target and app must be non-empty")?;
+    if app.is_empty() {
+        return Err(invalid_input("open: target and app must be non-empty"));
     }
     sys_with_async(target.as_str(), app).await
 }
@@ -208,7 +186,7 @@ pub async fn with_async<P: AsRef<Path>>(target: P, app: &str) -> io::Result<()> 
 ///
 /// # Errors
 ///
-/// Returns `std::io::ErrorKind::InvalidInput` if `path` is empty,
+/// Returns `std::io::ErrorKind::InvalidInput` if `path` is empty or not UTF-8,
 /// `std::io::ErrorKind::Unsupported` on `wasm32`, or an OS/process error if
 /// launching the file manager fails.
 ///
@@ -221,14 +199,25 @@ pub async fn with_async<P: AsRef<Path>>(target: P, app: &str) -> io::Result<()> 
 /// }
 /// ```
 pub async fn reveal_async<P: AsRef<Path>>(path: P) -> io::Result<()> {
-    let path = path.as_ref().to_string_lossy().into_owned();
-    if path.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "open: empty path",
-        ));
-    }
+    let path = checked_target(path.as_ref(), "open: empty path")?;
     sys_reveal_async(path.as_str()).await
+}
+
+fn invalid_input(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+// The target as text. A target that begins with `-` is a file, but the program that opens it
+// would take it as an option, so it gets `./` in front.
+fn checked_target(target: &Path, empty: &str) -> io::Result<String> {
+    if target.as_os_str().is_empty() {
+        return Err(invalid_input(empty));
+    }
+    match target.to_str() {
+        Some(s) if s.starts_with('-') => Ok(format!("./{}", s)),
+        Some(s) => Ok(s.to_string()),
+        None => Err(invalid_input("open: path is not UTF-8")),
+    }
 }
 
 // --- Windows helpers ---------------------------------------------------------
@@ -763,6 +752,7 @@ fn reveal_dir(path: &str) -> String {
     let p = Path::new(path);
     match p.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_string_lossy().into_owned(),
+        None if p.is_absolute() => path.to_string(),
         _ => ".".to_string(),
     }
 }
@@ -830,6 +820,24 @@ async fn sys_reveal_async(_path: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_is_never_an_option() {
+        let text = |t: &str| checked_target(Path::new(t), "empty").unwrap();
+        assert_eq!(text("-aSome App"), "./-aSome App");
+        assert_eq!(text("--"), "./--");
+        assert_eq!(text("a-b"), "a-b");
+        assert_eq!(text("https://example.com/-x"), "https://example.com/-x");
+        assert!(checked_target(Path::new(""), "empty").is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reveal_opens_the_directory_above() {
+        assert_eq!(reveal_dir("/"), "/");
+        assert_eq!(reveal_dir("/etc/hosts"), "/etc");
+        assert_eq!(reveal_dir("a.txt"), ".");
+    }
 
     #[test]
     fn detects_urls() {
