@@ -254,7 +254,7 @@ fn normalize_windows_target(target: &str) -> String {
     if is_url(target) {
         return target.to_string();
     }
-    target.replace("/", "\\")
+    target.replace('/', "\\")
 }
 
 // Strips the Windows extended-length verbatim prefix (`\\?\` or `\\?\UNC\`)
